@@ -1,6 +1,6 @@
 [package]
 name = "cipher-cli"
-version = "0.2.10"
+version = "0.2.11"
 edition = "2021"
 description = "Cipher CLI — Send & receive E2EE messages from the terminal"
 
@@ -51,6 +51,9 @@ chrono = "0.4"
 
 # Hidden password input
 rpassword = "5"
+
+# Interactive line editing, arrow history & clean async message printing
+rustyline = "14"
 
 # Progress spinners
 indicatif = "0.17"

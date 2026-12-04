@@ -32,7 +32,7 @@ impl Default for DirectTransportConfig {
             relay_addrs: vec![],
             max_stored_messages: 1000,
             message_ttl: 30 * 86400, // 30 days
-            poll_interval_ms: 3000,
+            poll_interval_ms: 750,
         }
     }
 }

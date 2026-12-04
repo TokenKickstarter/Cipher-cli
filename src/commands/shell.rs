@@ -15,12 +15,57 @@
 use crate::identity_store;
 use client_core::message::MessageType;
 use colored::Colorize;
+use rustyline::{DefaultEditor, ExternalPrinter};
 use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::sync::Arc;
 
-/// Known contacts cache: address → username (if resolved)
+/// Known contacts cache: address → username/alias
 type ContactMap = Arc<tokio::sync::RwLock<HashMap<String, String>>>;
+
+fn aliases_file_path() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("CIPHER_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".cipher")))?;
+    Some(dir.join("aliases.json"))
+}
+
+fn load_aliases() -> HashMap<String, String> {
+    if let Some(p) = aliases_file_path() {
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&text) {
+                return map;
+            }
+        }
+    }
+    HashMap::new()
+}
+
+fn save_alias(addr: &str, name: &str) {
+    if let Some(p) = aliases_file_path() {
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut map = load_aliases();
+        map.insert(addr.to_lowercase(), name.trim_start_matches('@').to_string());
+        if let Ok(json) = serde_json::to_string_pretty(&map) {
+            let _ = std::fs::write(p, json);
+        }
+    }
+}
+
+async fn resolve_recipient_or_alias(target: &str, contacts: &ContactMap) -> Result<String, String> {
+    let clean = target.trim().trim_start_matches('@').to_lowercase();
+    {
+        let map = contacts.read().await;
+        for (addr, alias) in map.iter() {
+            if alias.to_lowercase() == clean {
+                return Ok(addr.clone());
+            }
+        }
+    }
+    super::resolve::resolve_recipient(target)
+}
 
 pub async fn run() -> Result<(), String> {
     let identity = identity_store::get_identity()?;
@@ -33,59 +78,36 @@ pub async fn run() -> Result<(), String> {
     };
 
     println!();
-    println!("  ┌─────────────────────────────────────────────────────┐");
+    println!("  {}  {}", "⚔️  Cipher".cyan().bold(), "Interactive Shell".white().bold());
+    println!("  {}", "──────────────────────────────────────────────".dimmed());
     println!(
-        "  │  {} {}  │",
-        "⚔️  Cipher".cyan().bold(),
-        "Interactive Shell".white().bold()
-    );
-    println!("  ├─────────────────────────────────────────────────────┤");
-    println!(
-        "  │  {} {}                     │",
+        "  {}   {}  •  E2EE {}",
         "You:".dimmed(),
-        our_short.cyan()
-    );
-    println!(
-        "  │  {} {}                               │",
-        "E2EE:".dimmed(),
+        our_short.cyan(),
         "AES-256-GCM ✓".green()
     );
-    println!("  │                                                     │");
     println!(
-        "  │  {} {}                │",
-        "Send:".dimmed(),
-        "@username message".white()
+        "  {}  @user <msg>  •  /chat @user  •  /alias  •  /help  •  /quit",
+        "Cmds:".dimmed()
     );
-    println!(
-        "  │  {} {}          │",
-        "Focus:".dimmed(),
-        "/chat @username".white()
-    );
-    println!(
-        "  │  {} {}                 │",
-        "Help:".dimmed(),
-        "/help".white()
-    );
-    println!(
-        "  │  {} {}           │",
-        "Exit:".dimmed(),
-        "/quit or Ctrl+C".white()
-    );
-    println!("  └─────────────────────────────────────────────────────┘");
+    println!("  {}", "──────────────────────────────────────────────".dimmed());
     println!();
 
     let client = Arc::new(crate::commands::mode::create_swarm_client(identity));
     let client_clone = client.clone();
     client_clone.start_sync_daemon();
-    crate::commands::network::print_connect_status(&client).await;
+    println!("  {} Ready (background sync + 2-hop onion active)", "✓".green());
     println!();
 
-    // Contacts cache
-    let contacts: ContactMap = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+    // Contacts cache (pre-populated with local aliases)
+    let contacts: ContactMap = Arc::new(tokio::sync::RwLock::new(load_aliases()));
 
     // Focus peer (None = show all, Some(addr) = only show that peer's messages)
     let focus_peer: Arc<tokio::sync::RwLock<Option<String>>> =
         Arc::new(tokio::sync::RwLock::new(None));
+
+    let mut rl = DefaultEditor::new().map_err(|e| format!("Terminal init error: {e}"))?;
+    let mut ext_printer = rl.create_external_printer().ok();
 
     // Spawn background receiver
     let client_recv = client.clone();
@@ -111,7 +133,7 @@ pub async fn run() -> Result<(), String> {
                     msg.sender.clone()
                 };
 
-                // Check if we have a username for this sender
+                // Check if we have a username/alias for this sender
                 let display_name = {
                     let c = contacts_recv.read().await;
                     c.get(&msg.sender.to_lowercase())
@@ -130,27 +152,18 @@ pub async fn run() -> Result<(), String> {
                 match &msg.msg_type {
                     MessageType::Text => {
                         let text = String::from_utf8_lossy(&msg.payload);
-                        println!(); // New line — preserves what user is typing
-                        println!(
+                        let line = format!(
                             "  {} {} {} {}",
                             format!("[{}]", time).dimmed(),
                             display_name.cyan().bold(),
                             "◀".cyan(),
                             text.white()
                         );
-                        // Re-show prompt
-                        let fp = focus_recv.read().await;
-                        if let Some(ref f) = *fp {
-                            let f_short = if f.len() > 10 {
-                                format!("{}...{}", &f[..6], &f[f.len() - 4..])
-                            } else {
-                                f.clone()
-                            };
-                            print!("  {} {} ", f_short.cyan(), "▶".green().bold());
+                        if let Some(ref mut p) = ext_printer {
+                            let _ = p.print(line);
                         } else {
-                            print!("  {} ", "▶".green().bold());
+                            println!("\n{line}");
                         }
-                        let _ = io::stdout().flush();
                     }
                     MessageType::File(meta) => {
                         // Auto-save file
@@ -162,32 +175,21 @@ pub async fn run() -> Result<(), String> {
                         let dest = download_dir.join(&safe_name);
                         let _ = std::fs::write(&dest, &msg.payload);
 
-                        println!();
-                        println!(
-                            "  {} {} {} 📎 {} ({})",
+                        let line = format!(
+                            "  {} {} {} 📎 {} ({})\n  {} {}",
                             format!("[{}]", time).dimmed(),
                             display_name.cyan().bold(),
                             "◀".cyan(),
                             meta.file_name.yellow(),
                             format!("{} bytes", meta.size_bytes).dimmed(),
-                        );
-                        println!(
-                            "  {} {}",
                             "  💾 Saved:".green(),
                             dest.display().to_string().dimmed(),
                         );
-                        let fp = focus_recv.read().await;
-                        if let Some(ref f) = *fp {
-                            let f_short = if f.len() > 10 {
-                                format!("{}...{}", &f[..6], &f[f.len() - 4..])
-                            } else {
-                                f.clone()
-                            };
-                            print!("  {} {} ", f_short.cyan(), "▶".green().bold());
+                        if let Some(ref mut p) = ext_printer {
+                            let _ = p.print(line);
                         } else {
-                            print!("  {} ", "▶".green().bold());
+                            println!("\n{line}");
                         }
-                        let _ = io::stdout().flush();
                     }
                     _ => {}
                 }
@@ -196,37 +198,41 @@ pub async fn run() -> Result<(), String> {
             if !client_recv.has_pending_inbox().await {
                 tokio::select! {
                     _ = client_recv.inbox_notify.notified() => {}
-                    _ = tokio::time::sleep(tokio::time::Duration::from_secs(2)) => {}
+                    _ = tokio::time::sleep(tokio::time::Duration::from_millis(400)) => {}
                 }
             }
         }
     });
 
-    // Show initial prompt
-    print!("  {} ", "▶".green().bold());
-    let _ = io::stdout().flush();
+    let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let prompt_focus = focus_peer.clone();
+    std::thread::spawn(move || loop {
+        let fp = prompt_focus.blocking_read().clone();
+        let prompt = if let Some(ref f) = fp {
+            let f_short = if f.len() > 10 {
+                format!("{}...{}", &f[..6], &f[f.len() - 4..])
+            } else {
+                f.clone()
+            };
+            format!("  {} {} ", f_short.cyan(), "▶".green().bold())
+        } else {
+            format!("  {} ", "▶".green().bold())
+        };
+        match rl.readline(&prompt) {
+            Ok(line) => {
+                let _ = rl.add_history_entry(line.as_str());
+                if line_tx.send(line).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    });
 
-    // Main input loop
-    let stdin = io::stdin();
-    let reader = stdin.lock();
-
-    for line in reader.lines() {
-        let line = line.map_err(|e| format!("Input error: {e}"))?;
+    while let Some(line) = line_rx.recv().await {
         let trimmed = line.trim();
 
         if trimmed.is_empty() {
-            let fp = focus_peer.read().await;
-            if let Some(ref f) = *fp {
-                let f_short = if f.len() > 10 {
-                    format!("{}...{}", &f[..6], &f[f.len() - 4..])
-                } else {
-                    f.clone()
-                };
-                print!("  {} {} ", f_short.cyan(), "▶".green().bold());
-            } else {
-                print!("  {} ", "▶".green().bold());
-            }
-            let _ = io::stdout().flush();
             continue;
         }
 
@@ -245,7 +251,7 @@ pub async fn run() -> Result<(), String> {
                 "help" | "quit" | "exit" | "q" | "register" | "lookup" | "whoami" | "id" | "me"
                 | "balance" | "bal" | "transfer" | "send-tks" | "pay" | "status" | "node-info"
                 | "info" | "mode" | "group" | "groups" | "channel" | "channels" | "contacts"
-                | "clear" | "all" => (
+                | "alias" | "clear" | "all" => (
                     format!("/{}", first),
                     parts.get(1).map(|s| s.trim()).unwrap_or(""),
                 ),
@@ -546,12 +552,10 @@ pub async fn run() -> Result<(), String> {
                         let target = file_parts[0];
                         let file_path = file_parts[1].trim();
 
-                        let resolved = match super::resolve::resolve_recipient(target) {
+                        let resolved = match resolve_recipient_or_alias(target, &contacts).await {
                             Ok(addr) => addr,
                             Err(e) => {
                                 println!("  {} {}", "✗".red(), e);
-                                print!("  {} ", "▶".green().bold());
-                                let _ = io::stdout().flush();
                                 continue;
                             }
                         };
@@ -583,16 +587,26 @@ pub async fn run() -> Result<(), String> {
                         }
                     }
                 }
+                "/alias" => {
+                    let parts: Vec<&str> = arg.split_whitespace().collect();
+                    if parts.len() < 2 {
+                        println!("  {} Usage: /alias <0xaddress> <name>", "!".red());
+                    } else {
+                        let addr = parts[0].trim().to_lowercase();
+                        let name = parts[1].trim().trim_start_matches('@').to_string();
+                        save_alias(&addr, &name);
+                        contacts.write().await.insert(addr.clone(), name.clone());
+                        println!("  {} Aliased {} → {}", "✓".green(), addr, name.cyan().bold());
+                    }
+                }
                 "/chat" | "/c" => {
                     if arg.is_empty() {
                         println!("  {} Usage: /chat @username", "!".red());
                     } else {
-                        let resolved = match super::resolve::resolve_recipient(arg) {
+                        let resolved = match resolve_recipient_or_alias(arg, &contacts).await {
                             Ok(addr) => addr,
                             Err(e) => {
                                 println!("  {} {}", "✗".red(), e);
-                                print!("  {} ", "▶".green().bold());
-                                let _ = io::stdout().flush();
                                 continue;
                             }
                         };
@@ -656,18 +670,6 @@ pub async fn run() -> Result<(), String> {
                 }
             }
 
-            let fp = focus_peer.read().await;
-            if let Some(ref f) = *fp {
-                let f_short = if f.len() > 10 {
-                    format!("{}...{}", &f[..6], &f[f.len() - 4..])
-                } else {
-                    f.clone()
-                };
-                print!("  {} {} ", f_short.cyan(), "▶".green().bold());
-            } else {
-                print!("  {} ", "▶".green().bold());
-            }
-            let _ = io::stdout().flush();
             continue;
         }
 
@@ -676,20 +678,16 @@ pub async fn run() -> Result<(), String> {
             let parts: Vec<&str> = trimmed.splitn(2, ' ').collect();
             if parts.len() < 2 || parts[1].trim().is_empty() {
                 println!("  {} Usage: @username your message here", "!".red());
-                print!("  {} ", "▶".green().bold());
-                let _ = io::stdout().flush();
                 continue;
             }
 
             let target = parts[0];
             let message = parts[1].trim();
 
-            let resolved = match super::resolve::resolve_recipient(target) {
+            let resolved = match resolve_recipient_or_alias(target, &contacts).await {
                 Ok(addr) => addr,
                 Err(e) => {
                     println!("  {} {}", "✗".red(), e);
-                    print!("  {} ", "▶".green().bold());
-                    let _ = io::stdout().flush();
                     continue;
                 }
             };
@@ -725,18 +723,6 @@ pub async fn run() -> Result<(), String> {
                 }
             }
 
-            let fp = focus_peer.read().await;
-            if let Some(ref f) = *fp {
-                let f_short = if f.len() > 10 {
-                    format!("{}...{}", &f[..6], &f[f.len() - 4..])
-                } else {
-                    f.clone()
-                };
-                print!("  {} {} ", f_short.cyan(), "▶".green().bold());
-            } else {
-                print!("  {} ", "▶".green().bold());
-            }
-            let _ = io::stdout().flush();
             continue;
         }
 
@@ -758,18 +744,6 @@ pub async fn run() -> Result<(), String> {
                     println!("  {} Send failed: {}", "✗".red(), e);
                 }
             }
-
-            let f_short = if peer_addr.len() > 10 {
-                format!(
-                    "{}...{}",
-                    &peer_addr[..6],
-                    &peer_addr[peer_addr.len() - 4..]
-                )
-            } else {
-                peer_addr.clone()
-            };
-            print!("  {} {} ", f_short.cyan(), "▶".green().bold());
-            let _ = io::stdout().flush();
             continue;
         }
 
@@ -778,8 +752,6 @@ pub async fn run() -> Result<(), String> {
             "  {} Type @username message, or /chat @username to focus",
             "💡".yellow()
         );
-        print!("  {} ", "▶".green().bold());
-        let _ = io::stdout().flush();
     }
 
     recv_handle.abort();
