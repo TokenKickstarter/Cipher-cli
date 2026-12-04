@@ -8,7 +8,7 @@ description = "Cipher client core — identity, encryption, networking"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
-default = ["embedded-tor", "nym-mixnet"]
+default = ["embedded-tor"]
 embedded-tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:tokio-rustls", "dep:webpki-roots"]
 nym-mixnet = ["dep:nym-sdk"]
 
