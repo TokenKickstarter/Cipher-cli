@@ -12,12 +12,12 @@
 //!   /help                — Show commands
 //!   /quit                — Exit
 
+use crate::identity_store;
+use client_core::message::MessageType;
 use colored::Colorize;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::io::{self, BufRead, Write};
-use client_core::message::MessageType;
-use crate::identity_store;
+use std::sync::Arc;
 
 /// Known contacts cache: address → username (if resolved)
 type ContactMap = Arc<tokio::sync::RwLock<HashMap<String, String>>>;
@@ -27,22 +27,50 @@ pub async fn run() -> Result<(), String> {
     let our_addr = identity.evm_address();
 
     let our_short = if our_addr.len() > 10 {
-        format!("{}...{}", &our_addr[..6], &our_addr[our_addr.len()-4..])
+        format!("{}...{}", &our_addr[..6], &our_addr[our_addr.len() - 4..])
     } else {
         our_addr.clone()
     };
 
     println!();
     println!("  ┌─────────────────────────────────────────────────────┐");
-    println!("  │  {} {}  │", "⚔️  Cipher".cyan().bold(), "Interactive Shell".white().bold());
+    println!(
+        "  │  {} {}  │",
+        "⚔️  Cipher".cyan().bold(),
+        "Interactive Shell".white().bold()
+    );
     println!("  ├─────────────────────────────────────────────────────┤");
-    println!("  │  {} {}                     │", "You:".dimmed(), our_short.cyan());
-    println!("  │  {} {}                               │", "E2EE:".dimmed(), "AES-256-GCM ✓".green());
+    println!(
+        "  │  {} {}                     │",
+        "You:".dimmed(),
+        our_short.cyan()
+    );
+    println!(
+        "  │  {} {}                               │",
+        "E2EE:".dimmed(),
+        "AES-256-GCM ✓".green()
+    );
     println!("  │                                                     │");
-    println!("  │  {} {}                │", "Send:".dimmed(), "@username message".white());
-    println!("  │  {} {}          │", "Focus:".dimmed(), "/chat @username".white());
-    println!("  │  {} {}                 │", "Help:".dimmed(), "/help".white());
-    println!("  │  {} {}           │", "Exit:".dimmed(), "/quit or Ctrl+C".white());
+    println!(
+        "  │  {} {}                │",
+        "Send:".dimmed(),
+        "@username message".white()
+    );
+    println!(
+        "  │  {} {}          │",
+        "Focus:".dimmed(),
+        "/chat @username".white()
+    );
+    println!(
+        "  │  {} {}                 │",
+        "Help:".dimmed(),
+        "/help".white()
+    );
+    println!(
+        "  │  {} {}           │",
+        "Exit:".dimmed(),
+        "/quit or Ctrl+C".white()
+    );
     println!("  └─────────────────────────────────────────────────────┘");
     println!();
 
@@ -56,7 +84,8 @@ pub async fn run() -> Result<(), String> {
     let contacts: ContactMap = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
 
     // Focus peer (None = show all, Some(addr) = only show that peer's messages)
-    let focus_peer: Arc<tokio::sync::RwLock<Option<String>>> = Arc::new(tokio::sync::RwLock::new(None));
+    let focus_peer: Arc<tokio::sync::RwLock<Option<String>>> =
+        Arc::new(tokio::sync::RwLock::new(None));
 
     // Spawn background receiver
     let client_recv = client.clone();
@@ -68,9 +97,16 @@ pub async fn run() -> Result<(), String> {
             let messages = client_recv.receive_all().await;
 
             for msg in &messages {
-                let time = msg.timestamp.with_timezone(&chrono::Local).format("%H:%M:%S");
+                let time = msg
+                    .timestamp
+                    .with_timezone(&chrono::Local)
+                    .format("%H:%M:%S");
                 let sender_short = if msg.sender.len() > 10 {
-                    format!("{}...{}", &msg.sender[..6], &msg.sender[msg.sender.len()-4..])
+                    format!(
+                        "{}...{}",
+                        &msg.sender[..6],
+                        &msg.sender[msg.sender.len() - 4..]
+                    )
                 } else {
                     msg.sender.clone()
                 };
@@ -78,7 +114,9 @@ pub async fn run() -> Result<(), String> {
                 // Check if we have a username for this sender
                 let display_name = {
                     let c = contacts_recv.read().await;
-                    c.get(&msg.sender.to_lowercase()).cloned().unwrap_or(sender_short.clone())
+                    c.get(&msg.sender.to_lowercase())
+                        .cloned()
+                        .unwrap_or(sender_short.clone())
                 };
 
                 // Check focus filter
@@ -104,7 +142,7 @@ pub async fn run() -> Result<(), String> {
                         let fp = focus_recv.read().await;
                         if let Some(ref f) = *fp {
                             let f_short = if f.len() > 10 {
-                                format!("{}...{}", &f[..6], &f[f.len()-4..])
+                                format!("{}...{}", &f[..6], &f[f.len() - 4..])
                             } else {
                                 f.clone()
                             };
@@ -141,7 +179,7 @@ pub async fn run() -> Result<(), String> {
                         let fp = focus_recv.read().await;
                         if let Some(ref f) = *fp {
                             let f_short = if f.len() > 10 {
-                                format!("{}...{}", &f[..6], &f[f.len()-4..])
+                                format!("{}...{}", &f[..6], &f[f.len() - 4..])
                             } else {
                                 f.clone()
                             };
@@ -180,7 +218,7 @@ pub async fn run() -> Result<(), String> {
             let fp = focus_peer.read().await;
             if let Some(ref f) = *fp {
                 let f_short = if f.len() > 10 {
-                    format!("{}...{}", &f[..6], &f[f.len()-4..])
+                    format!("{}...{}", &f[..6], &f[f.len() - 4..])
                 } else {
                     f.clone()
                 };
@@ -196,17 +234,22 @@ pub async fn run() -> Result<(), String> {
         let is_slash_cmd = trimmed.starts_with('/');
         let (cmd, arg) = if is_slash_cmd {
             let parts: Vec<&str> = trimmed.splitn(2, ' ').collect();
-            (parts[0].to_lowercase(), parts.get(1).map(|s| s.trim()).unwrap_or(""))
+            (
+                parts[0].to_lowercase(),
+                parts.get(1).map(|s| s.trim()).unwrap_or(""),
+            )
         } else {
             let parts: Vec<&str> = trimmed.splitn(2, ' ').collect();
             let first = parts[0].to_lowercase();
             match first.as_str() {
-                "help" | "quit" | "exit" | "q" | "register" | "lookup" | "whoami" | "id" | "me" |
-                "balance" | "bal" | "transfer" | "send-tks" | "pay" | "status" | "node-info" | "info" |
-                "mode" | "group" | "groups" | "channel" | "channels" | "contacts" | "clear" | "all" => {
-                    (format!("/{}", first), parts.get(1).map(|s| s.trim()).unwrap_or(""))
-                }
-                _ => ("".to_string(), "")
+                "help" | "quit" | "exit" | "q" | "register" | "lookup" | "whoami" | "id" | "me"
+                | "balance" | "bal" | "transfer" | "send-tks" | "pay" | "status" | "node-info"
+                | "info" | "mode" | "group" | "groups" | "channel" | "channels" | "contacts"
+                | "clear" | "all" => (
+                    format!("/{}", first),
+                    parts.get(1).map(|s| s.trim()).unwrap_or(""),
+                ),
+                _ => ("".to_string(), ""),
             }
         };
 
@@ -221,38 +264,175 @@ pub async fn run() -> Result<(), String> {
                     println!();
                     println!("  {}", "⚔️  CIPHER CLI COMMANDS ⚔️".cyan().bold());
                     println!();
-                    println!("  {}", "─── 💬 Messaging ────────────────────────────────".dimmed());
-                    println!("  {} {}   {}", "@user".cyan(), "<msg>".white(), "— Send an encrypted message".dimmed());
-                    println!("  {} {}  {}", "/chat".cyan(), "<@user>".white(), "— Focus on one conversation".dimmed());
-                    println!("  {} {}   {}", "/all".cyan(), "".white(), "— Show all conversations (unfocus)".dimmed());
-                    println!("  {} {}  {}", "/file".cyan(), "<@user> <path>".white(), "— Send an encrypted file".dimmed());
-                    println!("  {} {}      {}", "/contacts".cyan(), "".white(), "— List known contacts".dimmed());
-                    println!("  {} {}         {}", "/clear".cyan(), "".white(), "— Clear screen".dimmed());
+                    println!(
+                        "  {}",
+                        "─── 💬 Messaging ────────────────────────────────".dimmed()
+                    );
+                    println!(
+                        "  {} {}   {}",
+                        "@user".cyan(),
+                        "<msg>".white(),
+                        "— Send an encrypted message".dimmed()
+                    );
+                    println!(
+                        "  {} {}  {}",
+                        "/chat".cyan(),
+                        "<@user>".white(),
+                        "— Focus on one conversation".dimmed()
+                    );
+                    println!(
+                        "  {} {}   {}",
+                        "/all".cyan(),
+                        "".white(),
+                        "— Show all conversations (unfocus)".dimmed()
+                    );
+                    println!(
+                        "  {} {}  {}",
+                        "/file".cyan(),
+                        "<@user> <path>".white(),
+                        "— Send an encrypted file".dimmed()
+                    );
+                    println!(
+                        "  {} {}      {}",
+                        "/contacts".cyan(),
+                        "".white(),
+                        "— List known contacts".dimmed()
+                    );
+                    println!(
+                        "  {} {}         {}",
+                        "/clear".cyan(),
+                        "".white(),
+                        "— Clear screen".dimmed()
+                    );
                     println!();
-                    println!("  {}", "─── 👥 Groups & Channels ────────────────────────".dimmed());
-                    println!("  {} {}   {}", "/group".cyan(), "create <name>".white(), "— Create multi-user group".dimmed());
-                    println!("  {} {}     {}", "/group".cyan(), "list".white(), "— List your groups".dimmed());
-                    println!("  {} {}     {}", "/group".cyan(), "info <id>".white(), "— View group members".dimmed());
-                    println!("  {} {}  {}", "/group".cyan(), "add <id> <@user>".white(), "— Add member to group".dimmed());
-                    println!("  {} {}  {}", "/group".cyan(), "send <id> <msg>".white(), "— Broadcast to group".dimmed());
-                    println!("  {} {}    {}", "/group".cyan(), "leave <id>".white(), "— Leave group".dimmed());
-                    println!("  {} {} {}", "/channel".cyan(), "create <name> [handle]".white(), "— Create broadcast channel".dimmed());
-                    println!("  {} {}   {}", "/channel".cyan(), "list".white(), "— List broadcast channels".dimmed());
-                    println!("  {} {}   {}", "/channel".cyan(), "post <id> <msg>".white(), "— Publish broadcast post".dimmed());
-                    println!("  {} {}    {}", "/channel".cyan(), "sub <id>".white(), "— Subscribe to channel".dimmed());
+                    println!(
+                        "  {}",
+                        "─── 👥 Groups & Channels ────────────────────────".dimmed()
+                    );
+                    println!(
+                        "  {} {}   {}",
+                        "/group".cyan(),
+                        "create <name>".white(),
+                        "— Create multi-user group".dimmed()
+                    );
+                    println!(
+                        "  {} {}     {}",
+                        "/group".cyan(),
+                        "list".white(),
+                        "— List your groups".dimmed()
+                    );
+                    println!(
+                        "  {} {}     {}",
+                        "/group".cyan(),
+                        "info <id>".white(),
+                        "— View group members".dimmed()
+                    );
+                    println!(
+                        "  {} {}  {}",
+                        "/group".cyan(),
+                        "add <id> <@user>".white(),
+                        "— Add member to group".dimmed()
+                    );
+                    println!(
+                        "  {} {}  {}",
+                        "/group".cyan(),
+                        "send <id> <msg>".white(),
+                        "— Broadcast to group".dimmed()
+                    );
+                    println!(
+                        "  {} {}    {}",
+                        "/group".cyan(),
+                        "leave <id>".white(),
+                        "— Leave group".dimmed()
+                    );
+                    println!(
+                        "  {} {} {}",
+                        "/channel".cyan(),
+                        "create <name> [handle]".white(),
+                        "— Create broadcast channel".dimmed()
+                    );
+                    println!(
+                        "  {} {}   {}",
+                        "/channel".cyan(),
+                        "list".white(),
+                        "— List broadcast channels".dimmed()
+                    );
+                    println!(
+                        "  {} {}   {}",
+                        "/channel".cyan(),
+                        "post <id> <msg>".white(),
+                        "— Publish broadcast post".dimmed()
+                    );
+                    println!(
+                        "  {} {}    {}",
+                        "/channel".cyan(),
+                        "sub <id>".white(),
+                        "— Subscribe to channel".dimmed()
+                    );
                     println!();
-                    println!("  {}", "─── ⛓️  TKS Blockchain & Wallet ─────────────────".dimmed());
-                    println!("  {} {}  {}", "/register".cyan(), "<@username>".white(), "— Register handle on TKS (FREE)".dimmed());
-                    println!("  {} {}    {}", "/lookup".cyan(), "<@user|0xaddr>".white(), "— Query on-chain identity".dimmed());
-                    println!("  {} {}        {}", "/whoami".cyan(), "".white(), "— Show your address & keys".dimmed());
-                    println!("  {} {}    {}", "/balance".cyan(), "[0xaddr]".white(), "— Check TKS token balance".dimmed());
-                    println!("  {} {}  {}", "/transfer".cyan(), "<@user> <amt>".white(), "— Send TKS native coins".dimmed());
-                    println!("  {} {}     {}", "/node-info".cyan(), "".white(), "— Blockchain height & status".dimmed());
+                    println!(
+                        "  {}",
+                        "─── ⛓️  TKS Blockchain & Wallet ─────────────────".dimmed()
+                    );
+                    println!(
+                        "  {} {}  {}",
+                        "/register".cyan(),
+                        "<@username>".white(),
+                        "— Register handle on TKS (FREE)".dimmed()
+                    );
+                    println!(
+                        "  {} {}    {}",
+                        "/lookup".cyan(),
+                        "<@user|0xaddr>".white(),
+                        "— Query on-chain identity".dimmed()
+                    );
+                    println!(
+                        "  {} {}        {}",
+                        "/whoami".cyan(),
+                        "".white(),
+                        "— Show your address & keys".dimmed()
+                    );
+                    println!(
+                        "  {} {}    {}",
+                        "/balance".cyan(),
+                        "[0xaddr]".white(),
+                        "— Check TKS token balance".dimmed()
+                    );
+                    println!(
+                        "  {} {}  {}",
+                        "/transfer".cyan(),
+                        "<@user> <amt>".white(),
+                        "— Send TKS native coins".dimmed()
+                    );
+                    println!(
+                        "  {} {}     {}",
+                        "/node-info".cyan(),
+                        "".white(),
+                        "— Blockchain height & status".dimmed()
+                    );
                     println!();
-                    println!("  {}", "─── 🛡️  Privacy & Network ────────────────────────".dimmed());
-                    println!("  {} {}        {}", "/status".cyan(), "".white(), "— Check relay & P2P connectivity".dimmed());
-                    println!("  {} {}   {}", "/mode".cyan(), "[iroh|direct|tor|nym]".white(), "— View or toggle privacy mode".dimmed());
-                    println!("  {} {}          {}", "/quit".cyan(), "".white(), "— Exit chat".dimmed());
+                    println!(
+                        "  {}",
+                        "─── 🛡️  Privacy & Network ────────────────────────".dimmed()
+                    );
+                    println!(
+                        "  {} {}        {}",
+                        "/status".cyan(),
+                        "".white(),
+                        "— Check relay & P2P connectivity".dimmed()
+                    );
+                    println!(
+                        "  {} {}   {}",
+                        "/mode".cyan(),
+                        "[iroh|direct|tor|nym]".white(),
+                        "— View or toggle privacy mode".dimmed()
+                    );
+                    println!(
+                        "  {} {}          {}",
+                        "/quit".cyan(),
+                        "".white(),
+                        "— Exit chat".dimmed()
+                    );
                     println!();
                 }
                 "/register" | "/reg" => {
@@ -311,7 +491,8 @@ pub async fn run() -> Result<(), String> {
                     }
                 }
                 "/group" | "/groups" | "/g" => {
-                    let parts: Vec<String> = arg.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        arg.split_whitespace().map(|s| s.to_string()).collect();
                     if parts.is_empty() {
                         let _ = super::groups::run("help", &[]).await;
                     } else {
@@ -323,7 +504,8 @@ pub async fn run() -> Result<(), String> {
                     }
                 }
                 "/channel" | "/channels" | "/ch" => {
-                    let parts: Vec<String> = arg.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        arg.split_whitespace().map(|s| s.to_string()).collect();
                     if parts.is_empty() {
                         let _ = super::channels::run("help", &[]).await;
                     } else {
@@ -337,13 +519,20 @@ pub async fn run() -> Result<(), String> {
                 "/file" | "/f" | "/send-file" => {
                     // /file @user /path/to/file
                     let file_parts: Vec<&str> = arg.splitn(2, ' ').collect();
-                    if file_parts.len() < 2 || file_parts[0].is_empty() || file_parts[1].trim().is_empty() {
+                    if file_parts.len() < 2
+                        || file_parts[0].is_empty()
+                        || file_parts[1].trim().is_empty()
+                    {
                         // If focused, allow just /file /path/to/file
                         let fp = focus_peer.read().await.clone();
                         if let Some(ref peer_addr) = fp {
                             if !arg.is_empty() {
                                 let file_path = arg.trim();
-                                match super::send_file::run_with_client(&client, peer_addr, file_path).await {
+                                match super::send_file::run_with_client(
+                                    &client, peer_addr, file_path,
+                                )
+                                .await
+                                {
                                     Ok(_) => {}
                                     Err(e) => println!("  {} {}", "✗".red(), e),
                                 }
@@ -367,19 +556,28 @@ pub async fn run() -> Result<(), String> {
                             }
                         };
 
-                        match super::send_file::run_with_client(&client, &resolved, file_path).await {
+                        match super::send_file::run_with_client(&client, &resolved, file_path).await
+                        {
                             Ok(_) => {
                                 // Cache contact
-                                let display = if target.starts_with('@') || !target.starts_with("0x") {
-                                    target.trim_start_matches('@').to_string()
-                                } else {
-                                    if resolved.len() > 10 {
-                                        format!("{}...{}", &resolved[..6], &resolved[resolved.len()-4..])
+                                let display =
+                                    if target.starts_with('@') || !target.starts_with("0x") {
+                                        target.trim_start_matches('@').to_string()
                                     } else {
-                                        resolved.clone()
-                                    }
-                                };
-                                contacts.write().await.insert(resolved.to_lowercase(), display);
+                                        if resolved.len() > 10 {
+                                            format!(
+                                                "{}...{}",
+                                                &resolved[..6],
+                                                &resolved[resolved.len() - 4..]
+                                            )
+                                        } else {
+                                            resolved.clone()
+                                        }
+                                    };
+                                contacts
+                                    .write()
+                                    .await
+                                    .insert(resolved.to_lowercase(), display);
                             }
                             Err(e) => println!("  {} {}", "✗".red(), e),
                         }
@@ -403,12 +601,15 @@ pub async fn run() -> Result<(), String> {
                             arg.trim_start_matches('@').to_string()
                         } else {
                             if resolved.len() > 10 {
-                                format!("{}...{}", &resolved[..6], &resolved[resolved.len()-4..])
+                                format!("{}...{}", &resolved[..6], &resolved[resolved.len() - 4..])
                             } else {
                                 resolved.clone()
                             }
                         };
-                        contacts.write().await.insert(resolved.to_lowercase(), display.clone());
+                        contacts
+                            .write()
+                            .await
+                            .insert(resolved.to_lowercase(), display.clone());
                         *focus_peer.write().await = Some(resolved);
                         println!();
                         println!("  {} Chatting with {}", "💬".green(), display.cyan().bold());
@@ -424,17 +625,25 @@ pub async fn run() -> Result<(), String> {
                 "/contacts" | "/ls" => {
                     let c = contacts.read().await;
                     if c.is_empty() {
-                        println!("  {} No contacts yet. Chat with someone first!", "📭".dimmed());
+                        println!(
+                            "  {} No contacts yet. Chat with someone first!",
+                            "📭".dimmed()
+                        );
                     } else {
                         println!();
                         println!("  {}", "Contacts:".white().bold());
                         for (addr, name) in c.iter() {
                             let short = if addr.len() > 10 {
-                                format!("{}...{}", &addr[..6], &addr[addr.len()-4..])
+                                format!("{}...{}", &addr[..6], &addr[addr.len() - 4..])
                             } else {
                                 addr.clone()
                             };
-                            println!("    {} {} {}", "•".cyan(), name.cyan().bold(), short.dimmed());
+                            println!(
+                                "    {} {} {}",
+                                "•".cyan(),
+                                name.cyan().bold(),
+                                short.dimmed()
+                            );
                         }
                         println!();
                     }
@@ -450,7 +659,7 @@ pub async fn run() -> Result<(), String> {
             let fp = focus_peer.read().await;
             if let Some(ref f) = *fp {
                 let f_short = if f.len() > 10 {
-                    format!("{}...{}", &f[..6], &f[f.len()-4..])
+                    format!("{}...{}", &f[..6], &f[f.len() - 4..])
                 } else {
                     f.clone()
                 };
@@ -490,12 +699,15 @@ pub async fn run() -> Result<(), String> {
                 target.trim_start_matches('@').to_string()
             } else {
                 if resolved.len() > 10 {
-                    format!("{}...{}", &resolved[..6], &resolved[resolved.len()-4..])
+                    format!("{}...{}", &resolved[..6], &resolved[resolved.len() - 4..])
                 } else {
                     resolved.clone()
                 }
             };
-            contacts.write().await.insert(resolved.to_lowercase(), display.clone());
+            contacts
+                .write()
+                .await
+                .insert(resolved.to_lowercase(), display.clone());
 
             match client.send_text(&resolved, message).await {
                 Ok(_) => {
@@ -516,7 +728,7 @@ pub async fn run() -> Result<(), String> {
             let fp = focus_peer.read().await;
             if let Some(ref f) = *fp {
                 let f_short = if f.len() > 10 {
-                    format!("{}...{}", &f[..6], &f[f.len()-4..])
+                    format!("{}...{}", &f[..6], &f[f.len() - 4..])
                 } else {
                     f.clone()
                 };
@@ -548,7 +760,11 @@ pub async fn run() -> Result<(), String> {
             }
 
             let f_short = if peer_addr.len() > 10 {
-                format!("{}...{}", &peer_addr[..6], &peer_addr[peer_addr.len()-4..])
+                format!(
+                    "{}...{}",
+                    &peer_addr[..6],
+                    &peer_addr[peer_addr.len() - 4..]
+                )
             } else {
                 peer_addr.clone()
             };
@@ -558,7 +774,10 @@ pub async fn run() -> Result<(), String> {
         }
 
         // ── No focus, not a command, not @user ───────
-        println!("  {} Type @username message, or /chat @username to focus", "💡".yellow());
+        println!(
+            "  {} Type @username message, or /chat @username to focus",
+            "💡".yellow()
+        );
         print!("  {} ", "▶".green().bold());
         let _ = io::stdout().flush();
     }

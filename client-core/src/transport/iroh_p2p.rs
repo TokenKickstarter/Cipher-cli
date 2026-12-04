@@ -47,6 +47,8 @@ pub struct IrohTransport {
     incoming_tx: mpsc::Sender<(String, Vec<u8>)>,
     /// Shared wake notifier whenever QUIC delivers an incoming packet
     incoming_notify: Arc<Notify>,
+    /// When true, strip direct IP/UDP transports (`.clear_ip_transports()`) so peers never see our raw IP.
+    privacy_relay_only: bool,
 }
 
 impl IrohTransport {
@@ -60,6 +62,7 @@ impl IrohTransport {
         incoming_notify: Arc<Notify>,
     ) -> Self {
         let (incoming_tx, incoming_rx) = mpsc::channel(1024);
+        let privacy_relay_only = std::env::var("CIPHER_IROH_ALLOW_DIRECT_IP").as_deref() != Ok("1");
         Self {
             our_address,
             secret_key_bytes,
@@ -70,6 +73,7 @@ impl IrohTransport {
             incoming_rx: Arc::new(tokio::sync::Mutex::new(incoming_rx)),
             incoming_tx,
             incoming_notify,
+            privacy_relay_only,
         }
     }
 
@@ -111,9 +115,14 @@ impl IrohTransport {
         let node_id = secret_key.public();
         let node_id_str = node_id.to_string();
 
-        let endpoint = iroh::endpoint::Endpoint::builder(iroh::endpoint::presets::N0)
+        let mut builder = iroh::endpoint::Endpoint::builder(iroh::endpoint::presets::N0)
             .secret_key(secret_key)
-            .alpns(vec![CIPHER_ALPN.to_vec()])
+            .alpns(vec![CIPHER_ALPN.to_vec()]);
+        if self.privacy_relay_only {
+            // Hide raw IPv4/IPv6 addresses from peers; route QUIC E2EE via Iroh relays (<1s).
+            builder = builder.clear_ip_transports();
+        }
+        let endpoint = builder
             .bind()
             .await
             .map_err(|e| CipherError::Network(format!("Failed to bind Iroh endpoint: {e}")))?;

@@ -376,6 +376,7 @@ pub struct RelayPool {
     last_rank: tokio::sync::RwLock<Option<Instant>>,
     last_refresh: tokio::sync::RwLock<Option<Instant>>,
     refresh_lock: Mutex<()>,
+    onion_pubkeys: tokio::sync::RwLock<std::collections::HashMap<String, String>>,
 }
 
 impl RelayPool {
@@ -401,6 +402,7 @@ impl RelayPool {
             last_rank: tokio::sync::RwLock::new(None),
             last_refresh: tokio::sync::RwLock::new(None),
             refresh_lock: Mutex::new(()),
+            onion_pubkeys: tokio::sync::RwLock::new(std::collections::HashMap::new()),
         }
     }
 
@@ -612,6 +614,41 @@ impl RelayPool {
 
         let mut pow_bits = DEFAULT_STORE_POW_BITS;
         let mut cached_hdrs = build_headers(pow_bits);
+
+        // Attempt 2-hop oblivious onion routing (<1s, hides client IP from exit relay)
+        if std::env::var("CIPHER_ONION_ROUTING").as_deref() != Ok("0") && bases.len() >= 2 {
+            let onion_map = self.onion_pubkeys.read().await.clone();
+            if let Some((entry_base, entry_pk_hex)) = bases
+                .iter()
+                .find_map(|b| onion_map.get(b).map(|pk| (b.clone(), pk.clone())))
+            {
+                if let Some(exit_base) = bases.iter().find(|b| *b != &entry_base).cloned() {
+                    if let Some(onion_body) = build_onion_store_packet(
+                        &entry_pk_hex,
+                        &format!("{exit_base}/store"),
+                        &body,
+                        cached_hdrs.as_ref(),
+                    ) {
+                        let onion_url = format!("{entry_base}/onion");
+                        if let Ok(resp) = shared_http_client()
+                            .post(&onion_url)
+                            .header("Content-Type", "application/json")
+                            .body(onion_body)
+                            .timeout(Duration::from_secs(timeout_secs))
+                            .send()
+                            .await
+                        {
+                            if resp.status().is_success() {
+                                if let Ok(text) = resp.text().await {
+                                    debug!("[RelayPool] ✅ 2-hop onion store via {entry_base} → {exit_base}");
+                                    return Some((exit_base, text));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         for base in bases {
             let url = format!("{base}/store");
@@ -896,8 +933,14 @@ impl RelayPool {
     async fn refresh_from_discovery(&self) -> usize {
         let responses = self.get_json_all("/discovery", 12).await;
         let mut found = Vec::new();
-        for (_base, body) in responses {
+        let mut new_onion_keys = std::collections::HashMap::new();
+        for (base, body) in responses {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(pk) = v.get("onion_pubkey").and_then(|x| x.as_str()) {
+                    if pk.len() == 64 {
+                        new_onion_keys.insert(base.clone(), pk.to_string());
+                    }
+                }
                 if let Some(arr) = v.get("relays").and_then(|r| r.as_array()) {
                     for item in arr {
                         if let Some(http) = item.get("http_base").and_then(|h| h.as_str()) {
@@ -917,6 +960,12 @@ impl RelayPool {
             }
         }
         let n = found.len();
+        if !new_onion_keys.is_empty() {
+            let mut guard = self.onion_pubkeys.write().await;
+            for (k, v) in new_onion_keys {
+                guard.insert(k, v);
+            }
+        }
         if !found.is_empty() {
             info!(
                 "[RelayPool] Discovery merged {} relay hint(s)",
@@ -934,6 +983,68 @@ pub async fn ensure_federated_pools() -> NetworkRefreshStats {
     RelayPool::global()
         .refresh_network(&bundle.rpc_http)
         .await
+}
+
+/// Build a single-layer X25519 + HKDF-SHA256 + AES-256-GCM onion packet for `POST /onion`.
+pub fn build_onion_store_packet(
+    entry_pubkey_hex: &str,
+    next_hop: &str,
+    store_body_json: &str,
+    auth_hdrs: Option<&(u64, String, u64)>,
+) -> Option<String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use base64::Engine;
+    use hkdf::Hkdf;
+    use rand::RngCore;
+    use sha2::Sha256;
+    use x25519_dalek::{PublicKey, StaticSecret};
+
+    let pk_bytes = hex::decode(entry_pubkey_hex.trim()).ok()?;
+    if pk_bytes.len() != 32 {
+        return None;
+    }
+    let mut pk_arr = [0u8; 32];
+    pk_arr.copy_from_slice(&pk_bytes);
+    let entry_pk = PublicKey::from(pk_arr);
+
+    let eph_sk = StaticSecret::random_from_rng(rand::rngs::OsRng);
+    let eph_pk = PublicKey::from(&eph_sk);
+    let shared = eph_sk.diffie_hellman(&entry_pk);
+
+    let hk = Hkdf::<Sha256>::new(None, shared.as_bytes());
+    let mut key = [0u8; 32];
+    hk.expand(b"cipher-onion-v1", &mut key).ok()?;
+
+    let mut nonce = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+
+    let mut headers = std::collections::HashMap::new();
+    if let Some((ts_ms, sig, pow)) = auth_hdrs {
+        headers.insert("X-TKS-Ts".to_string(), ts_ms.to_string());
+        headers.insert("X-TKS-Sig".to_string(), sig.clone());
+        headers.insert("X-TKS-Pow".to_string(), pow.to_string());
+    }
+    let body_val: serde_json::Value = serde_json::from_str(store_body_json).ok()?;
+    let inner = serde_json::json!({
+        "next_hop": next_hop,
+        "headers": headers,
+        "body": body_val,
+    });
+    let pt = serde_json::to_vec(&inner).ok()?;
+    let ct = Aes256Gcm::new_from_slice(&key)
+        .ok()?
+        .encrypt(Nonce::from_slice(&nonce), pt.as_ref())
+        .ok()?;
+
+    Some(
+        serde_json::json!({
+            "ephemeral_pk": hex::encode(eph_pk.as_bytes()),
+            "nonce": hex::encode(nonce),
+            "ciphertext": base64::engine::general_purpose::STANDARD.encode(ct),
+        })
+        .to_string(),
+    )
 }
 
 #[cfg(test)]

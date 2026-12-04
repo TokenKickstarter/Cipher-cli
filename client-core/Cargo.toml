@@ -7,6 +7,11 @@ description = "Cipher client core — identity, encryption, networking"
 [lib]
 crate-type = ["lib", "cdylib", "staticlib"]
 
+[features]
+default = ["embedded-tor", "nym-mixnet"]
+embedded-tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:tokio-rustls", "dep:webpki-roots"]
+nym-mixnet = ["dep:nym-sdk"]
+
 [dependencies]
 # BIP-39 mnemonic
 bip39 = { version = "2.1", features = ["rand"] }
@@ -102,6 +107,15 @@ uuid = { version = "1.0", features = ["v4", "serde"] }
 
 # Timestamp
 chrono = { version = "0.4", features = ["serde"] }
+
+# Embedded Tor (zero external daemon; 0.31 aligns libsqlite3-sys 0.30 with nym-sdk)
+arti-client = { version = "0.31.0", optional = true }
+tor-rtcompat = { version = "0.31.0", optional = true }
+tokio-rustls = { version = "0.26", optional = true }
+webpki-roots = { version = "0.26", optional = true }
+
+# Nym 5-hop mixnet SDK
+nym-sdk = { version = "3.0.1", default-features = false, features = ["fs-storage"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

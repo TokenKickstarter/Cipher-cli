@@ -1,16 +1,16 @@
 //! `cipher-cli recv` — Poll for incoming messages and display them
 
+use crate::identity_store;
+use client_core::message::MessageType;
 use colored::Colorize;
 use std::sync::Arc;
-use client_core::message::MessageType;
-use crate::identity_store;
 
 pub async fn run(follow: bool, interval: u64) -> Result<(), String> {
     let identity = identity_store::get_identity()?;
 
     let our_addr = identity.evm_address();
     let short = if our_addr.len() > 10 {
-        format!("{}...{}", &our_addr[..6], &our_addr[our_addr.len()-4..])
+        format!("{}...{}", &our_addr[..6], &our_addr[our_addr.len() - 4..])
     } else {
         our_addr
     };
@@ -27,11 +27,7 @@ pub async fn run(follow: bool, interval: u64) -> Result<(), String> {
     };
 
     loop {
-        client
-            .transport
-            .direct
-            .poll_incoming(&poll_sender)
-            .await;
+        client.transport.direct.poll_incoming(&poll_sender).await;
         client.process_incoming().await;
 
         let messages = client.receive_all().await;
@@ -68,7 +64,11 @@ pub async fn run(follow: bool, interval: u64) -> Result<(), String> {
 fn print_message(msg: &client_core::message::CipherMessage) {
     let time = msg.timestamp.format("%H:%M:%S");
     let sender_short = if msg.sender.len() > 10 {
-        format!("{}...{}", &msg.sender[..6], &msg.sender[msg.sender.len()-4..])
+        format!(
+            "{}...{}",
+            &msg.sender[..6],
+            &msg.sender[msg.sender.len() - 4..]
+        )
     } else {
         msg.sender.clone()
     };
@@ -97,8 +97,15 @@ fn print_message(msg: &client_core::message::CipherMessage) {
 
             // Avoid overwriting — add suffix if exists
             let dest = if dest.exists() {
-                let stem = dest.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                let ext = dest.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                let stem = dest
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                let ext = dest
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+                    .unwrap_or_default();
                 let ts = chrono::Utc::now().format("%H%M%S");
                 download_dir.join(format!("{}-{}{}", stem, ts, ext))
             } else {

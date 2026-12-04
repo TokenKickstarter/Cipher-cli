@@ -1,10 +1,10 @@
 //! `cipher-cli chat` — Interactive real-time chat with a peer
 
-use colored::Colorize;
-use std::sync::Arc;
-use std::io::{self, BufRead, Write};
-use client_core::message::MessageType;
 use crate::identity_store;
+use client_core::message::MessageType;
+use colored::Colorize;
+use std::io::{self, BufRead, Write};
+use std::sync::Arc;
 
 pub async fn run(peer: &str) -> Result<(), String> {
     // Resolve @username → 0x address via TKS blockchain
@@ -14,23 +14,42 @@ pub async fn run(peer: &str) -> Result<(), String> {
     let our_addr = identity.evm_address();
 
     let peer_short = if peer.len() > 10 {
-        format!("{}...{}", &peer[..6], &peer[peer.len()-4..])
+        format!("{}...{}", &peer[..6], &peer[peer.len() - 4..])
     } else {
         peer.clone()
     };
     let our_short = if our_addr.len() > 10 {
-        format!("{}...{}", &our_addr[..6], &our_addr[our_addr.len()-4..])
+        format!("{}...{}", &our_addr[..6], &our_addr[our_addr.len() - 4..])
     } else {
         our_addr.clone()
     };
 
     println!("  ┌─────────────────────────────────────────────┐");
-    println!("  │  {}                     │", "Interactive Chat".white().bold());
+    println!(
+        "  │  {}                     │",
+        "Interactive Chat".white().bold()
+    );
     println!("  ├─────────────────────────────────────────────┤");
-    println!("  │  {} {}               │", "You: ".dimmed(), our_short.cyan());
-    println!("  │  {} {}               │", "Peer:".dimmed(), peer_short.cyan().bold());
-    println!("  │  {} {}                      │", "E2EE:".dimmed(), "AES-256-GCM ✓".green());
-    println!("  │  {} {}           │", "Exit:".dimmed(), "/quit or Ctrl+C".dimmed());
+    println!(
+        "  │  {} {}               │",
+        "You: ".dimmed(),
+        our_short.cyan()
+    );
+    println!(
+        "  │  {} {}               │",
+        "Peer:".dimmed(),
+        peer_short.cyan().bold()
+    );
+    println!(
+        "  │  {} {}                      │",
+        "E2EE:".dimmed(),
+        "AES-256-GCM ✓".green()
+    );
+    println!(
+        "  │  {} {}           │",
+        "Exit:".dimmed(),
+        "/quit or Ctrl+C".dimmed()
+    );
     println!("  └─────────────────────────────────────────────┘");
     println!();
 
@@ -86,7 +105,8 @@ pub async fn run(peer: &str) -> Result<(), String> {
                                 .unwrap_or_else(|| std::path::PathBuf::from("."))
                                 .join("cipher-files");
                             std::fs::create_dir_all(&download_dir).ok();
-                            let safe_name = crate::ui::sanitize_attachment_filename(&meta.file_name);
+                            let safe_name =
+                                crate::ui::sanitize_attachment_filename(&meta.file_name);
                             let dest = download_dir.join(&safe_name);
                             if let Ok(_) = std::fs::write(&dest, &msg.payload) {
                                 println!(
