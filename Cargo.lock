@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "cipher-cli"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "aes-gcm",
  "blake2",
@@ -925,6 +925,7 @@ dependencies = [
  "rand_core 0.6.4",
  "reqwest 0.12.28",
  "rusqlite",
+ "rustls",
  "schnorrkel",
  "secp256k1 0.29.100",
  "serde",

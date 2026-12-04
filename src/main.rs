@@ -212,6 +212,8 @@ fn print_banner() {
 
 #[tokio::main]
 async fn main() {
+    client_core::ensure_rustls_provider();
+
     // Default to ERROR level — only real fatal errors show in the interactive shell.
     // Set RUST_LOG=warn, RUST_LOG=info, or RUST_LOG=debug for verbose diagnostics.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error"))

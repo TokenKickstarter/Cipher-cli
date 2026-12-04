@@ -23,3 +23,8 @@ pub mod transport;
 pub mod turn_proxy;
 pub mod username_registry;
 pub mod wallet_core;
+
+/// Install the process-wide `rustls` ring `CryptoProvider` once before any TLS/WS/Iroh call.
+pub fn ensure_rustls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
